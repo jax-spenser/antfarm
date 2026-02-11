@@ -89,6 +89,13 @@ function migrate(db: DatabaseSync): void {
   if (!runColNames.has("notify_url")) {
     db.exec("ALTER TABLE runs ADD COLUMN notify_url TEXT");
   }
+
+  // Add failed_criteria column to stories table for structured criteria tracking
+  const storyCols = db.prepare("PRAGMA table_info(stories)").all() as Array<{ name: string }>;
+  const storyColNames = new Set(storyCols.map((c) => c.name));
+  if (!storyColNames.has("failed_criteria")) {
+    db.exec("ALTER TABLE stories ADD COLUMN failed_criteria TEXT");
+  }
 }
 
 export function getDbPath(): string {

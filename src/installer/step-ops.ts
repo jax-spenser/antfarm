@@ -1,5 +1,5 @@
 import { getDb } from "../db.js";
-import type { LoopConfig, Story } from "./types.js";
+import type { LoopConfig, Story, AcceptanceCriterion, StructuredAcceptanceCriterion } from "./types.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -79,6 +79,32 @@ function readProgressFile(runId: string): string {
 }
 
 /**
+ * Parse acceptance criteria from JSON, handling both legacy strings and structured objects.
+ */
+function parseAcceptanceCriteria(json: string): AcceptanceCriterion[] {
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Format an acceptance criterion for display in templates.
+ */
+function formatCriterion(criterion: AcceptanceCriterion, index: number): string {
+  if (typeof criterion === "string") {
+    // Legacy string format
+    return `  ${index + 1}. ${criterion}`;
+  }
+  // Structured format
+  const cmd = criterion.command ? ` [cmd: ${criterion.command}]` : "";
+  return `  ${index + 1}. ${criterion.check}\n     Expected: ${criterion.expected}${cmd}`;
+}
+
+/**
  * Get all stories for a run, ordered by story_index.
  */
 export function getStories(runId: string): Story[] {
@@ -93,11 +119,12 @@ export function getStories(runId: string): Story[] {
     storyId: r.story_id,
     title: r.title,
     description: r.description,
-    acceptanceCriteria: JSON.parse(r.acceptance_criteria),
+    acceptanceCriteria: parseAcceptanceCriteria(r.acceptance_criteria),
     status: r.status,
     output: r.output ?? undefined,
     retryCount: r.retry_count,
     maxRetries: r.max_retries,
+    failedCriteria: r.failed_criteria ? JSON.parse(r.failed_criteria) : undefined,
   }));
 }
 
@@ -119,17 +146,21 @@ export function getCurrentStory(stepId: string): Story | null {
     storyId: row.story_id,
     title: row.title,
     description: row.description,
-    acceptanceCriteria: JSON.parse(row.acceptance_criteria),
+    acceptanceCriteria: parseAcceptanceCriteria(row.acceptance_criteria),
     status: row.status,
     output: row.output ?? undefined,
     retryCount: row.retry_count,
     maxRetries: row.max_retries,
+    failedCriteria: row.failed_criteria ? JSON.parse(row.failed_criteria) : undefined,
   };
 }
 
 function formatStoryForTemplate(story: Story): string {
-  const ac = story.acceptanceCriteria.map((c, i) => `  ${i + 1}. ${c}`).join("\n");
-  return `Story ${story.storyId}: ${story.title}\n\n${story.description}\n\nAcceptance Criteria:\n${ac}`;
+  const ac = story.acceptanceCriteria.map((c, i) => formatCriterion(c, i)).join("\n");
+  const failedInfo = story.failedCriteria && story.failedCriteria.length > 0
+    ? `\n\n⚠️ PREVIOUSLY FAILED CRITERIA: ${story.failedCriteria.map(i => i + 1).join(", ")}\n`
+    : "";
+  return `Story ${story.storyId}: ${story.title}\n\n${story.description}\n\nAcceptance Criteria:\n${ac}${failedInfo}`;
 }
 
 function formatCompletedStories(stories: Story[]): string {
@@ -139,6 +170,51 @@ function formatCompletedStories(stories: Story[]): string {
 }
 
 // ── T5: STORIES_JSON parsing ────────────────────────────────────────
+
+/**
+ * Validate that acceptance criteria are in the proper structured format.
+ * Returns true if all criteria are structured objects with check/expected fields.
+ * Logs a warning for legacy string format.
+ */
+function validateAcceptanceCriteria(ac: any[], storyId: string): { valid: boolean; normalized: AcceptanceCriterion[] } {
+  if (!Array.isArray(ac) || ac.length === 0) {
+    return { valid: false, normalized: [] };
+  }
+
+  const normalized: AcceptanceCriterion[] = [];
+  let hasStructured = false;
+  let hasLegacy = false;
+
+  for (let i = 0; i < ac.length; i++) {
+    const criterion = ac[i];
+    if (typeof criterion === "string") {
+      hasLegacy = true;
+      normalized.push(criterion);
+    } else if (typeof criterion === "object" && criterion !== null) {
+      if (typeof criterion.check === "string" && typeof criterion.expected === "string") {
+        hasStructured = true;
+        normalized.push({
+          check: criterion.check,
+          expected: criterion.expected,
+          command: typeof criterion.command === "string" ? criterion.command : undefined,
+        });
+      } else {
+        // Invalid structured format - missing required fields
+        return { valid: false, normalized: [] };
+      }
+    } else {
+      return { valid: false, normalized: [] };
+    }
+  }
+
+  if (hasLegacy && hasStructured) {
+    logger.warn(`Story ${storyId} has mixed legacy and structured acceptance criteria. Consider converting all to structured format.`);
+  } else if (hasLegacy) {
+    logger.warn(`Story ${storyId} uses legacy string acceptance criteria. Consider upgrading to structured format with check/expected fields.`);
+  }
+
+  return { valid: true, normalized };
+}
 
 /**
  * Parse STORIES_JSON from step output and insert stories into the DB.
@@ -185,11 +261,18 @@ function parseAndInsertStories(output: string, runId: string): void {
     if (!s.id || !s.title || !s.description || !Array.isArray(ac) || ac.length === 0) {
       throw new Error(`STORIES_JSON story at index ${i} missing required fields (id, title, description, acceptanceCriteria)`);
     }
+
+    // Validate and normalize acceptance criteria
+    const { valid, normalized } = validateAcceptanceCriteria(ac, s.id);
+    if (!valid) {
+      throw new Error(`STORIES_JSON story "${s.id}" has invalid acceptance criteria. Each criterion must be either a string (legacy) or an object with "check" and "expected" fields.`);
+    }
+
     if (seenIds.has(s.id)) {
       throw new Error(`STORIES_JSON has duplicate story id "${s.id}"`);
     }
     seenIds.add(s.id);
-    insert.run(crypto.randomUUID(), runId, i, s.id, s.title, s.description, JSON.stringify(ac), now, now);
+    insert.run(crypto.randomUUID(), runId, i, s.id, s.title, s.description, JSON.stringify(normalized), now, now);
   }
 }
 
@@ -359,11 +442,12 @@ export function claimStep(agentId: string): ClaimResult {
         storyId: nextStory.story_id,
         title: nextStory.title,
         description: nextStory.description,
-        acceptanceCriteria: JSON.parse(nextStory.acceptance_criteria),
+        acceptanceCriteria: parseAcceptanceCriteria(nextStory.acceptance_criteria),
         status: nextStory.status,
         output: nextStory.output ?? undefined,
         retryCount: nextStory.retry_count,
         maxRetries: nextStory.max_retries,
+        failedCriteria: nextStory.failed_criteria ? JSON.parse(nextStory.failed_criteria) : undefined,
       };
 
       const allStories = getStories(step.run_id);
@@ -511,6 +595,59 @@ export function completeStep(stepId: string, output: string): { advanced: boolea
 }
 
 /**
+ * Parse failed criteria indices from verifier output.
+ * Looks for patterns like "Criterion 1 failed", "Criteria 2,3 failed", or "failed_criteria: [1,2]"
+ */
+function parseFailedCriteria(output: string, context: Record<string, string>): number[] {
+  const failed: number[] = [];
+
+  // Check for explicit failed_criteria in context
+  const explicit = context["failed_criteria"];
+  if (explicit) {
+    try {
+      const parsed = JSON.parse(explicit);
+      if (Array.isArray(parsed)) {
+        return parsed.map((n: unknown) => Number(n)).filter((n: number) => !isNaN(n) && n > 0).map((n: number) => n - 1); // Convert to 0-indexed
+      }
+    } catch { /* ignore parse error */ }
+  }
+
+  // Parse patterns like "Criterion 1 failed" or "Criteria 1, 2, 3 failed"
+  const criterionPattern = /Criterion(?:ia)?\s+(\d+(?:\s*,\s*\d+)*)/gi;
+  let match;
+  while ((match = criterionPattern.exec(output)) !== null) {
+    const nums = match[1].split(/\s*,\s*/).map(n => parseInt(n.trim(), 10) - 1); // Convert to 0-indexed
+    failed.push(...nums.filter(n => !isNaN(n) && n >= 0));
+  }
+
+  // Parse "ISSUES:" section for criterion references
+  const lines = output.split("\n");
+  let inIssues = false;
+  for (const line of lines) {
+    if (line.match(/^ISSUES:\s*$/i)) {
+      inIssues = true;
+      continue;
+    }
+    if (inIssues && line.match(/^[A-Z_]+:\s*/)) {
+      inIssues = false;
+      continue;
+    }
+    if (inIssues) {
+      // Look for criterion numbers in issue lines
+      const numMatch = line.match(/(?:criterion|criteria?|#)\s*(\d+)/i);
+      if (numMatch) {
+        const idx = parseInt(numMatch[1], 10) - 1;
+        if (!isNaN(idx) && idx >= 0) {
+          failed.push(idx);
+        }
+      }
+    }
+  }
+
+  return [...new Set(failed)]; // Remove duplicates
+}
+
+/**
  * Handle verify-each completion: pass or fail the story.
  */
 function handleVerifyEachCompletion(
@@ -528,7 +665,19 @@ function handleVerifyEachCompletion(
   ).run(output, verifyStep.id);
 
   if (status !== "retry") {
-    // Verify passed
+    // Verify passed — clear failed_criteria and feedback
+    const lastDoneStory = db.prepare(
+      "SELECT id FROM stories WHERE run_id = ? AND status = 'done' ORDER BY updated_at DESC LIMIT 1"
+    ).get(verifyStep.run_id) as { id: string } | undefined;
+
+    if (lastDoneStory) {
+      db.prepare("UPDATE stories SET failed_criteria = NULL WHERE id = ?").run(lastDoneStory.id);
+    }
+
+    delete context["verify_feedback"];
+    delete context["failed_criteria"];
+    db.prepare("UPDATE runs SET context = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(context), verifyStep.run_id);
+
     emitEvent({ ts: new Date().toISOString(), event: "story.verified", runId: verifyStep.run_id, workflowId: getWorkflowId(verifyStep.run_id), stepId: verifyStep.id });
   }
 
@@ -552,12 +701,19 @@ function handleVerifyEachCompletion(
         return { advanced: false, runCompleted: false };
       }
 
-      // Set story back to pending for retry
-      db.prepare("UPDATE stories SET status = 'pending', retry_count = ?, updated_at = datetime('now') WHERE id = ?").run(newRetry, lastDoneStory.id);
+      // Parse which specific criteria failed
+      const failedCriteria = parseFailedCriteria(output, context);
 
-      // Store verify feedback
+      // Set story back to pending for retry, with failed criteria tracking
+      db.prepare("UPDATE stories SET status = 'pending', retry_count = ?, failed_criteria = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(newRetry, failedCriteria.length > 0 ? JSON.stringify(failedCriteria) : null, lastDoneStory.id);
+
+      // Store verify feedback with structured information about failed criteria
       const issues = context["issues"] ?? output;
       context["verify_feedback"] = issues;
+      if (failedCriteria.length > 0) {
+        context["failed_criteria"] = JSON.stringify(failedCriteria.map(i => i + 1)); // Store as 1-indexed for readability
+      }
       emitEvent({ ts: new Date().toISOString(), event: "story.retry", runId: verifyStep.run_id, workflowId: getWorkflowId(verifyStep.run_id), stepId: verifyStep.id, detail: issues });
       db.prepare("UPDATE runs SET context = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(context), verifyStep.run_id);
     }
@@ -566,10 +722,6 @@ function handleVerifyEachCompletion(
     db.prepare("UPDATE steps SET status = 'pending', updated_at = datetime('now') WHERE id = ?").run(loopStepId);
     return { advanced: false, runCompleted: false };
   }
-
-  // Verify passed — clear feedback and continue
-  delete context["verify_feedback"];
-  db.prepare("UPDATE runs SET context = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(context), verifyStep.run_id);
 
   return checkLoopContinuation(verifyStep.run_id, loopStepId);
 }
