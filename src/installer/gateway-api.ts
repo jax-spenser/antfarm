@@ -319,3 +319,62 @@ export async function deleteAgentCronJobs(namePrefix: string): Promise<void> {
     }
   }
 }
+
+/**
+ * Update (enable/disable) an existing cron job.
+ */
+export async function updateCronJob(
+  jobId: string,
+  updates: { enabled?: boolean }
+): Promise<{ ok: boolean; error?: string }> {
+  // --- Try HTTP first ---
+  const httpResult = await updateCronJobHTTP(jobId, updates);
+  if (httpResult !== null) return httpResult;
+
+  // --- CLI fallback ---
+  try {
+    const args = ["cron", "update", jobId, "--json"];
+    if (updates.enabled === false) {
+      args.push("--disabled");
+    } else if (updates.enabled === true) {
+      args.push("--enabled");
+    }
+    await runCli(args);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `CLI fallback failed: ${err}. ${UPDATE_HINT}` };
+  }
+}
+
+/** HTTP-only update. Returns null on 404/network error. */
+async function updateCronJobHTTP(
+  jobId: string,
+  updates: { enabled?: boolean }
+): Promise<{ ok: boolean; error?: string } | null> {
+  const gateway = await getGatewayConfig();
+  try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (gateway.token) headers["Authorization"] = `Bearer ${gateway.token}`;
+
+    const response = await fetch(`${gateway.url}/tools/invoke`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        tool: "cron",
+        args: { action: "update", id: jobId, ...updates },
+        sessionKey: "agent:main:main",
+      }),
+    });
+
+    if (response.status === 404) return null;
+
+    if (!response.ok) {
+      return { ok: false, error: `Gateway returned ${response.status}` };
+    }
+
+    const result = await response.json();
+    return result.ok ? { ok: true } : { ok: false, error: result.error?.message ?? "Unknown error" };
+  } catch {
+    return null;
+  }
+}
