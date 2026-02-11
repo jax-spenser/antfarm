@@ -45,30 +45,86 @@ Stories execute in order. Earlier stories must NOT depend on later ones.
 1. UI component (depends on schema that doesn't exist yet)
 2. Schema change
 
-## Acceptance Criteria: Must Be Verifiable
+## Acceptance Criteria: Must Be Verifiable and Structured
 
-Each criterion must be something that can be checked mechanically, not something vague.
+Each criterion must be **structured** with explicit check/expected fields to make verification objective rather than subjective. This prevents tasks bouncing between developer and verifier due to ambiguous requirements.
 
-### Good criteria (verifiable)
-- "Add `status` column to tasks table with default 'pending'"
-- "Filter dropdown has options: All, Active, Completed"
-- "Clicking delete shows confirmation dialog"
-- "Typecheck passes"
-- "Tests pass"
-- "Running `npm run build` succeeds"
+### Required Format (Structured)
+Each acceptance criterion MUST be an object with:
+- **`check`**: Description of what to verify
+- **`expected`**: The exact expected outcome that constitutes a pass
+- **`command`** (optional): Command for automated verification
 
-### Bad criteria (vague)
-- "Works correctly"
-- "User can do X easily"
-- "Good UX"
-- "Handles edge cases"
+```json
+{
+  "acceptanceCriteria": [
+    {
+      "check": "Add status column to tasks table",
+      "expected": "Database schema includes 'status' TEXT column with default value 'pending'"
+    },
+    {
+      "check": "Filter dropdown options",
+      "expected": "Dropdown renders with options: All, Active, Completed"
+    },
+    {
+      "check": "Delete confirmation dialog",
+      "expected": "Clicking delete button opens confirmation modal with 'Cancel' and 'Confirm' buttons"
+    },
+    {
+      "check": "Typecheck passes",
+      "expected": "Running 'npm run typecheck' exits with code 0",
+      "command": "npm run typecheck"
+    },
+    {
+      "check": "Tests pass",
+      "expected": "Running 'npm test' exits with code 0 and all tests pass",
+      "command": "npm test"
+    }
+  ]
+}
+```
 
-### Always include test criteria
-Every story MUST include:
-- **"Tests for [feature] pass"** — the developer writes tests as part of each story
-- **"Typecheck passes"** as the final acceptance criterion
+### Why Structured Criteria?
+Without structured criteria:
+- Developer implements what they *think* the criterion means
+- Verifier rejects based on their *different* interpretation
+- Story bounces back and forth with vague feedback
+- Root cause (ambiguous requirements) is never fixed
 
-The developer is expected to write unit tests alongside the implementation. The verifier will run these tests. Do NOT defer testing to a later story — each story must be independently tested.
+With structured criteria:
+- The `expected` field removes ambiguity
+- Verifier checks against the explicit expected outcome
+- Failed criteria are tracked specifically (not just "something is wrong")
+- Retries target exact gaps
+
+### Legacy Format (Deprecated - Do Not Use)
+String-based criteria are deprecated because they lead to subjective interpretation:
+```json
+// DON'T DO THIS - ambiguous and prone to bouncing
+{
+  "acceptanceCriteria": [
+    "Add status column to tasks table",
+    "Filter dropdown works correctly"
+  ]
+}
+```
+
+### Always Include Test and Typecheck Criteria
+Every story MUST end with these structured criteria:
+```json
+{
+  "check": "Tests for [feature] pass",
+  "expected": "All new tests for [feature] pass and existing tests are not broken",
+  "command": "npm test"
+},
+{
+  "check": "Typecheck passes",
+  "expected": "TypeScript compilation succeeds with no errors",
+  "command": "npm run typecheck"
+}
+```
+
+The developer is expected to write unit tests alongside the implementation. The verifier will run these tests against the explicit expected outcomes. Do NOT defer testing to a later story — each story must be independently tested.
 
 ## Max Stories
 

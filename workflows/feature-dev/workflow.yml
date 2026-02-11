@@ -210,11 +210,13 @@ steps:
 
       Check:
       1. Code exists (not just TODOs or placeholders)
-      2. Each acceptance criterion for the story is met
+      2. Each acceptance criterion is met — verify against the "Expected:" field, not just the "check" description
       3. Tests were written for this story's functionality
       4. Tests pass (run {{test_cmd}})
       5. No obvious incomplete work
       6. Typecheck passes
+
+      If verification fails, report which specific criteria failed using their numbers and expected outcomes.
 
       Reply with:
       STATUS: done

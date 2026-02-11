@@ -51,6 +51,25 @@ export type WorkflowStep = {
   on_fail?: WorkflowStepFailure;
 };
 
+/**
+ * Structured acceptance criterion for objective verification.
+ * Replaces vague string criteria with verifiable, structured requirements.
+ */
+export type StructuredAcceptanceCriterion = {
+  /** Description of what to verify */
+  check: string;
+  /** The expected outcome that constitutes a pass */
+  expected: string;
+  /** Optional command for automated verification */
+  command?: string;
+};
+
+/**
+ * Acceptance criteria can be either legacy string arrays (deprecated)
+ * or structured objects for objective verification.
+ */
+export type AcceptanceCriterion = string | StructuredAcceptanceCriterion;
+
 export type Story = {
   id: string;
   runId: string;
@@ -58,11 +77,13 @@ export type Story = {
   storyId: string;
   title: string;
   description: string;
-  acceptanceCriteria: string[];
+  acceptanceCriteria: AcceptanceCriterion[];
   status: "pending" | "running" | "done" | "failed";
   output?: string;
   retryCount: number;
   maxRetries: number;
+  /** Track which specific criteria failed in the last verification attempt */
+  failedCriteria?: number[];
 };
 
 export type WorkflowSpec = {
