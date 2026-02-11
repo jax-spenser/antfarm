@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { execFile } from "node:child_process";
+import { access, constants } from "node:fs/promises";
 
 interface GatewayConfig {
   url: string;
@@ -37,46 +38,123 @@ async function getGatewayConfig(): Promise<GatewayConfig> {
 
 let cachedBinary: string | null = null;
 
-/** Locate the openclaw binary. Checks PATH, then ~/.npm-global/bin, then npx. */
+/** Check if a file exists and is executable. */
+async function isExecutable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Check if `which` command is available and can find the binary. */
+async function findViaWhich(binary: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile("which", [binary], (err, stdout) => {
+      if (!err && stdout.trim()) {
+        const found = stdout.trim();
+        // Verify the found path actually exists and is executable
+        isExecutable(found).then((ok) => resolve(ok ? found : null));
+      } else {
+        resolve(null);
+      }
+    });
+  });
+}
+
+/** Check if npx is available. */
+async function isNpxAvailable(): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile("which", ["npx"], (err) => {
+      resolve(!err);
+    });
+  });
+}
+
+/** Locate the openclaw binary. Checks PATH, then common locations, then npx.
+ *  Performs pre-flight validation to prevent ENOENT/spawn errors.
+ */
 async function findOpenclawBinary(): Promise<string> {
   if (cachedBinary) return cachedBinary;
 
-  // 1. Check PATH via `which`
-  const fromPath = await new Promise<string | null>((resolve) => {
-    execFile("which", ["openclaw"], (err, stdout) => {
-      if (!err && stdout.trim()) resolve(stdout.trim());
-      else resolve(null);
-    });
-  });
-  if (fromPath) { cachedBinary = fromPath; return fromPath; }
+  // 1. Check PATH via `which` (with validation)
+  const fromPath = await findViaWhich("openclaw");
+  if (fromPath) {
+    cachedBinary = fromPath;
+    return fromPath;
+  }
 
-  // 2. Check common global install locations
+  // 2. Check common global install locations (with proper X_OK check)
   const candidates = [
     path.join(os.homedir(), ".npm-global", "bin", "openclaw"),
     "/usr/local/bin/openclaw",
     "/opt/homebrew/bin/openclaw",
   ];
   for (const c of candidates) {
-    try {
-      await fs.access(c, 0o1 /* fs.constants.X_OK */);
+    if (await isExecutable(c)) {
       cachedBinary = c;
       return c;
-    } catch { /* skip */ }
+    }
   }
 
-  // 3. Fall back to npx
-  cachedBinary = "npx";
-  return "npx";
+  // 3. Fall back to npx (only if npx is actually available)
+  if (await isNpxAvailable()) {
+    cachedBinary = "npx";
+    return "npx";
+  }
+
+  // 4. No openclaw binary found - throw descriptive error
+  throw new Error(
+    "openclaw binary not found in PATH, common install locations, or via npx. " +
+    "Please install OpenClaw: npm install -g openclaw"
+  );
 }
 
-/** Run an openclaw CLI command and return stdout. */
+/** Check if an error is a retryable spawn error (ENOENT, EACCES, etc). */
+export function isRetryableSpawnError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: string }).code;
+  return code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EAGAIN";
+}
+
+/** Run an openclaw CLI command and return stdout.
+ *  Includes pre-flight validation and retryable error detection.
+ */
 function runCli(args: string[]): Promise<string> {
   return new Promise(async (resolve, reject) => {
-    const bin = await findOpenclawBinary();
+    let bin: string;
+    try {
+      bin = await findOpenclawBinary();
+    } catch (err) {
+      reject(new Error(`Failed to locate openclaw binary: ${err}`));
+      return;
+    }
+
+    // Pre-flight: validate binary exists (for non-npx paths)
+    if (bin !== "npx" && !(await isExecutable(bin))) {
+      reject(new Error(`openclaw binary not executable: ${bin}`));
+      return;
+    }
+
     const finalArgs = bin === "npx" ? ["openclaw", ...args] : args;
     execFile(bin, finalArgs, { timeout: 30_000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr || err.message));
-      else resolve(stdout);
+      if (err) {
+        // Enhanced error with retryability info
+        const spawnError = err as { code?: string };
+        const isRetryable = isRetryableSpawnError(err);
+        const message = stderr || err.message;
+        const enhancedError = new Error(
+          isRetryable
+            ? `Spawn error (${spawnError.code}): ${message}. Binary: ${bin}`
+            : message
+        );
+        (enhancedError as { code?: string }).code = spawnError.code;
+        (enhancedError as { retryable?: boolean }).retryable = isRetryable;
+        reject(enhancedError);
+      } else {
+        resolve(stdout);
+      }
     });
   });
 }
