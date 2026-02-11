@@ -1,9 +1,12 @@
-import { createAgentCronJob, deleteAgentCronJobs, listCronJobs, checkCronToolAvailable } from "./gateway-api.js";
+import { createAgentCronJob, deleteAgentCronJobs, listCronJobs, checkCronToolAvailable, updateCronJob } from "./gateway-api.js";
 import type { WorkflowSpec } from "./types.js";
 import { resolveAntfarmCli } from "./paths.js";
 import { getDb } from "../db.js";
 
 const DEFAULT_EVERY_MS = 300_000; // 5 minutes
+
+// In-memory map of agentId -> cron job id for active runs
+const agentCronJobIds = new Map<string, string>();
 
 function buildAgentPrompt(workflowId: string, agentId: string): string {
   const fullAgentId = `${workflowId}/${agentId}`;
@@ -72,11 +75,23 @@ export async function setupAgentCrons(workflow: WorkflowSpec): Promise<void> {
     if (!result.ok) {
       throw new Error(`Failed to create cron job for agent "${agent.id}": ${result.error}`);
     }
+
+    // Store the job ID for lifecycle management
+    if (result.id) {
+      agentCronJobIds.set(agentId, result.id);
+    }
   }
 }
 
 export async function removeAgentCrons(workflowId: string): Promise<void> {
   await deleteAgentCronJobs(`antfarm/${workflowId}/`);
+
+  // Clear stored cron job IDs for this workflow's agents
+  for (const agentId of agentCronJobIds.keys()) {
+    if (agentId.startsWith(`${workflowId}/`)) {
+      agentCronJobIds.delete(agentId);
+    }
+  }
 }
 
 // ── Run-scoped cron lifecycle ───────────────────────────────────────
@@ -126,4 +141,43 @@ export async function teardownWorkflowCronsIfIdle(workflowId: string): Promise<v
   const active = countActiveRuns(workflowId);
   if (active > 0) return;
   await removeAgentCrons(workflowId);
+}
+
+// ── Per-agent cron enable/disable ────────────────────────────────────
+
+/**
+ * Disable an agent's cron job when they claim a step.
+ * This prevents excessive HEARTBE_OK pings while the agent is busy.
+ */
+export async function disableAgentCron(agentId: string): Promise<void> {
+  const jobId = agentCronJobIds.get(agentId);
+  if (!jobId) return;
+
+  await updateCronJob(jobId, { enabled: false });
+}
+
+/**
+ * Re-enable an agent's cron job after they complete/fail a step.
+ * This allows the agent to pick up the next task.
+ */
+export async function enableAgentCron(agentId: string): Promise<void> {
+  const jobId = agentCronJobIds.get(agentId);
+  if (!jobId) return;
+
+  await updateCronJob(jobId, { enabled: true });
+}
+
+/**
+ * Clear the stored cron job ID for an agent.
+ * Called when the run completes and crons are torn down.
+ */
+export function clearAgentCronId(agentId: string): void {
+  agentCronJobIds.delete(agentId);
+}
+
+/**
+ * Check if an agent has a cron job stored.
+ */
+export function hasAgentCron(agentId: string): boolean {
+  return agentCronJobIds.has(agentId);
 }

@@ -263,7 +263,7 @@ async function main() {
   if (group === "step") {
     if (action === "claim") {
       if (!target) { process.stderr.write("Missing agent-id.\n"); process.exit(1); }
-      const result = claimStep(target);
+      const result = await claimStep(target);
       if (!result.found) {
         process.stdout.write("NO_WORK\n");
       } else {
@@ -283,14 +283,14 @@ async function main() {
         }
         output = Buffer.concat(chunks).toString("utf-8").trim();
       }
-      const result = completeStep(target, output);
+      const result = await completeStep(target, output);
       process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
     if (action === "fail") {
       if (!target) { process.stderr.write("Missing step-id.\n"); process.exit(1); }
       const error = args.slice(3).join(" ").trim() || "Unknown error";
-      const result = failStep(target, error);
+      const result = await failStep(target, error);
       process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }

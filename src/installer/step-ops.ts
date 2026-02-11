@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { teardownWorkflowCronsIfIdle } from "./agent-cron.js";
+import { teardownWorkflowCronsIfIdle, disableAgentCron, enableAgentCron, clearAgentCronId } from "./agent-cron.js";
 import { emitEvent } from "./events.js";
 import { logger } from "../lib/logger.js";
 
@@ -291,7 +291,7 @@ interface ClaimResult {
 /**
  * Find and claim a pending step for an agent, returning the resolved input.
  */
-export function claimStep(agentId: string): ClaimResult {
+export async function claimStep(agentId: string): Promise<ClaimResult> {
   // First, cleanup any abandoned steps
   cleanupAbandonedSteps();
   const db = getDb();
@@ -376,6 +376,10 @@ export function claimStep(agentId: string): ClaimResult {
       db.prepare("UPDATE runs SET context = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(context), step.run_id);
 
       const resolvedInput = resolveTemplate(step.input_template, context);
+
+      // Disable cron to prevent excessive pings while agent is busy
+      await disableAgentCron(agentId);
+
       return { found: true, stepId: step.id, runId: step.run_id, resolvedInput };
     }
   }
@@ -397,6 +401,9 @@ export function claimStep(agentId: string): ClaimResult {
 
   const resolvedInput = resolveTemplate(step.input_template, context);
 
+  // Disable cron to prevent excessive pings while agent is busy
+  await disableAgentCron(agentId);
+
   return {
     found: true,
     stepId: step.id,
@@ -410,12 +417,12 @@ export function claimStep(agentId: string): ClaimResult {
 /**
  * Complete a step: save output, merge context, advance pipeline.
  */
-export function completeStep(stepId: string, output: string): { advanced: boolean; runCompleted: boolean } {
+export async function completeStep(stepId: string, output: string): Promise<{ advanced: boolean; runCompleted: boolean }> {
   const db = getDb();
 
   const step = db.prepare(
-    "SELECT id, run_id, step_id, step_index, type, loop_config, current_story_id FROM steps WHERE id = ?"
-  ).get(stepId) as { id: string; run_id: string; step_id: string; step_index: number; type: string; loop_config: string | null; current_story_id: string | null } | undefined;
+    "SELECT id, run_id, step_id, step_index, type, loop_config, current_story_id, agent_id FROM steps WHERE id = ?"
+  ).get(stepId) as { id: string; run_id: string; step_id: string; step_index: number; type: string; loop_config: string | null; current_story_id: string | null; agent_id: string } | undefined;
 
   if (!step) throw new Error(`Step not found: ${stepId}`);
 
@@ -470,12 +477,26 @@ export function completeStep(stepId: string, output: string): { advanced: boolea
         db.prepare(
           "UPDATE steps SET status = 'running', updated_at = datetime('now') WHERE id = ?"
         ).run(step.id);
+
+        // Re-enable cron since there's more work (verify step pending)
+        await enableAgentCron(step.agent_id);
+
         return { advanced: false, runCompleted: false };
       }
     }
 
     // No verify_each: check for more stories
-    return checkLoopContinuation(step.run_id, step.id);
+    const result = checkLoopContinuation(step.run_id, step.id);
+
+    // Re-enable cron if there are more stories pending
+    const hasMoreWork = db.prepare(
+      "SELECT COUNT(*) as cnt FROM stories WHERE run_id = ? AND status = 'pending' LIMIT 1"
+    ).get(step.run_id) as { cnt: number };
+    if (hasMoreWork.cnt > 0) {
+      await enableAgentCron(step.agent_id);
+    }
+
+    return result;
   }
 
   // T8: Check if this is a verify step triggered by verify-each
@@ -488,7 +509,17 @@ export function completeStep(stepId: string, output: string): { advanced: boolea
   if (loopStepRow?.loop_config) {
     const lc: LoopConfig = JSON.parse(loopStepRow.loop_config);
     if (lc.verifyEach && lc.verifyStep === step.step_id) {
-      return handleVerifyEachCompletion(step, loopStepRow.id, output, context);
+      const result = await handleVerifyEachCompletion(step, loopStepRow.id, output, context);
+
+      // Re-enable cron if there are pending steps for this agent
+      const hasPending = db.prepare(
+        "SELECT COUNT(*) as cnt FROM steps WHERE agent_id = ? AND status = 'pending' LIMIT 1"
+      ).get(step.agent_id) as { cnt: number };
+      if (hasPending.cnt > 0) {
+        await enableAgentCron(step.agent_id);
+      }
+
+      return result;
     }
   }
 
@@ -499,18 +530,25 @@ export function completeStep(stepId: string, output: string): { advanced: boolea
   emitEvent({ ts: new Date().toISOString(), event: "step.done", runId: step.run_id, workflowId: getWorkflowId(step.run_id), stepId: step.id });
   logger.info(`Step completed: ${step.step_id}`, { runId: step.run_id, stepId: step.id });
 
-  return advancePipeline(step.run_id);
+  const result = advancePipeline(step.run_id);
+
+  // Re-enable cron if pipeline advanced (next step is pending for this agent)
+  if (result.advanced) {
+    await enableAgentCron(step.agent_id);
+  }
+
+  return result;
 }
 
 /**
  * Handle verify-each completion: pass or fail the story.
  */
-function handleVerifyEachCompletion(
+async function handleVerifyEachCompletion(
   verifyStep: { id: string; run_id: string; step_id: string; step_index: number },
   loopStepId: string,
   output: string,
   context: Record<string, string>
-): { advanced: boolean; runCompleted: boolean } {
+): Promise<{ advanced: boolean; runCompleted: boolean }> {
   const db = getDb();
   const status = context["status"]?.toLowerCase();
 
@@ -664,12 +702,12 @@ export function archiveRunProgress(runId: string): void {
 /**
  * Fail a step, with retry logic. For loop steps, applies per-story retry.
  */
-export function failStep(stepId: string, error: string): { retrying: boolean; runFailed: boolean } {
+export async function failStep(stepId: string, error: string): Promise<{ retrying: boolean; runFailed: boolean }> {
   const db = getDb();
 
   const step = db.prepare(
-    "SELECT run_id, retry_count, max_retries, type, current_story_id FROM steps WHERE id = ?"
-  ).get(stepId) as { run_id: string; retry_count: number; max_retries: number; type: string; current_story_id: string | null } | undefined;
+    "SELECT run_id, retry_count, max_retries, type, current_story_id, agent_id FROM steps WHERE id = ?"
+  ).get(stepId) as { run_id: string; retry_count: number; max_retries: number; type: string; current_story_id: string | null; agent_id: string } | undefined;
 
   if (!step) throw new Error(`Step not found: ${stepId}`);
 
@@ -698,6 +736,10 @@ export function failStep(stepId: string, error: string): { retrying: boolean; ru
       // Retry the story
       db.prepare("UPDATE stories SET status = 'pending', retry_count = ?, updated_at = datetime('now') WHERE id = ?").run(newRetry, story.id);
       db.prepare("UPDATE steps SET status = 'pending', current_story_id = NULL, updated_at = datetime('now') WHERE id = ?").run(stepId);
+
+      // Re-enable cron since step is back to pending
+      await enableAgentCron(step.agent_id);
+
       return { retrying: true, runFailed: false };
     }
   }
@@ -721,6 +763,10 @@ export function failStep(stepId: string, error: string): { retrying: boolean; ru
     db.prepare(
       "UPDATE steps SET status = 'pending', retry_count = ?, updated_at = datetime('now') WHERE id = ?"
     ).run(newRetryCount, stepId);
+
+    // Re-enable cron since step is back to pending
+    await enableAgentCron(step.agent_id);
+
     return { retrying: true, runFailed: false };
   }
 }
