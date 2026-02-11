@@ -1,9 +1,16 @@
-import { createAgentCronJob, deleteAgentCronJobs, listCronJobs, checkCronToolAvailable } from "./gateway-api.js";
+import { createAgentCronJob, deleteAgentCronJobs, listCronJobs, checkCronToolAvailable, isRetryableSpawnError } from "./gateway-api.js";
 import type { WorkflowSpec } from "./types.js";
 import { resolveAntfarmCli } from "./paths.js";
 import { getDb } from "../db.js";
 
 const DEFAULT_EVERY_MS = 300_000; // 5 minutes
+const MAX_RETRIES = 3;
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000]; // exponential backoff: 1s, 2s, 4s
+
+/** Sleep helper for retry delays */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function buildAgentPrompt(workflowId: string, agentId: string): string {
   const fullAgentId = `${workflowId}/${agentId}`;
@@ -60,17 +67,34 @@ export async function setupAgentCrons(workflow: WorkflowSpec): Promise<void> {
     const agentId = `${workflow.id}/${agent.id}`;
     const prompt = buildAgentPrompt(workflow.id, agent.id);
 
-    const result = await createAgentCronJob({
-      name: cronName,
-      schedule: { kind: "every", everyMs, anchorMs },
-      sessionTarget: "isolated",
-      agentId,
-      payload: { kind: "agentTurn", message: prompt },
-      enabled: true,
-    });
+    // Retry loop with exponential backoff for transient spawn errors
+    let lastError: string | undefined;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      const result = await createAgentCronJob({
+        name: cronName,
+        schedule: { kind: "every", everyMs, anchorMs },
+        sessionTarget: "isolated",
+        agentId,
+        payload: { kind: "agentTurn", message: prompt },
+        enabled: true,
+      });
 
-    if (!result.ok) {
-      throw new Error(`Failed to create cron job for agent "${agent.id}": ${result.error}`);
+      if (result.ok) {
+        // Success - move to next agent
+        break;
+      }
+
+      lastError = result.error;
+
+      // Check if this is a retryable error and we have retries left
+      if (result.retryable && attempt < MAX_RETRIES) {
+        const delayMs = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+        await sleep(delayMs);
+        continue; // Retry
+      }
+
+      // Non-retryable error or exhausted retries - throw immediately
+      throw new Error(`Failed to create cron job for agent "${agent.id}"${result.retryable ? " after " + (MAX_RETRIES + 1) + " attempts" : ""}: ${result.error}`);
     }
   }
 }

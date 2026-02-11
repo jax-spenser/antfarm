@@ -85,6 +85,30 @@ const UPDATE_HINT =
   `This may be fixed by updating OpenClaw: npm update -g openclaw`;
 
 // ---------------------------------------------------------------------------
+// Retryable error detection
+// ---------------------------------------------------------------------------
+
+/** Error codes that indicate transient spawn failures worth retrying */
+const RETRYABLE_SPAWN_CODES = new Set(["ENOENT", "EACCES", "EPERM", "EAGAIN"]);
+
+/**
+ * Check if an error from execFile/spawn is retryable (transient).
+ * These errors (ENOENT, EACCES, EPERM, EAGAIN) can occur due to
+ * race conditions, temporary resource exhaustion, or filesystem timing issues.
+ */
+export function isRetryableSpawnError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string; errno?: number };
+  if (err.code && RETRYABLE_SPAWN_CODES.has(err.code)) return true;
+  // Also check message content for spawn-related errors
+  const message = String((error as Error).message || "");
+  for (const code of RETRYABLE_SPAWN_CODES) {
+    if (message.includes(code)) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // Cron operations — HTTP first, CLI fallback
 // ---------------------------------------------------------------------------
 
@@ -95,7 +119,7 @@ export async function createAgentCronJob(job: {
   agentId: string;
   payload: { kind: string; message: string };
   enabled: boolean;
-}): Promise<{ ok: boolean; error?: string; id?: string }> {
+}): Promise<{ ok: boolean; error?: string; id?: string; retryable?: boolean }> {
   // --- Try HTTP first ---
   const httpResult = await createAgentCronJobHTTP(job);
   if (httpResult !== null) return httpResult;
@@ -128,7 +152,8 @@ export async function createAgentCronJob(job: {
       return { ok: true };
     }
   } catch (err) {
-    return { ok: false, error: `CLI fallback failed: ${err}. ${UPDATE_HINT}` };
+    const retryable = isRetryableSpawnError(err);
+    return { ok: false, error: `CLI fallback failed: ${err}. ${UPDATE_HINT}`, retryable };
   }
 }
 
@@ -140,7 +165,7 @@ async function createAgentCronJobHTTP(job: {
   agentId: string;
   payload: { kind: string; message: string };
   enabled: boolean;
-}): Promise<{ ok: boolean; error?: string; id?: string } | null> {
+}): Promise<{ ok: boolean; error?: string; id?: string; retryable?: boolean } | null> {
   const gateway = await getGatewayConfig();
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -156,12 +181,12 @@ async function createAgentCronJobHTTP(job: {
 
     if (!response.ok) {
       const text = await response.text();
-      return { ok: false, error: `Gateway returned ${response.status}: ${text}` };
+      return { ok: false, error: `Gateway returned ${response.status}: ${text}`, retryable: false };
     }
 
     const result = await response.json();
     if (!result.ok) {
-      return { ok: false, error: result.error?.message ?? "Unknown error" };
+      return { ok: false, error: result.error?.message ?? "Unknown error", retryable: false };
     }
     return { ok: true, id: result.result?.id };
   } catch {
