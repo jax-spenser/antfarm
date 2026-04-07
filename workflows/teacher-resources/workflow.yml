@@ -1,0 +1,225 @@
+id: teacher-resources
+name: AI Teacher Resources
+version: 1
+description: >
+  A versatile resource generator that responds to natural language requests from
+  teachers. Can create lesson plans, worksheets, rubrics, quizzes, study guides,
+  classroom activities, discussion prompts, project briefs, anchor charts,
+  parent newsletters, seating arrangements, behavior plans, and more.
+  Teachers simply describe what they need in plain language.
+
+agents:
+  - id: resource-request-interpreter
+    name: Request Interpreter
+    role: analysis
+    description: >
+      Interprets the teacher's natural language request, identifies exactly
+      what resource(s) are needed, determines the format, grade level, subject,
+      and any specific requirements, then produces a structured resource spec.
+    workspace:
+      baseDir: agents/resource-request-interpreter
+      files:
+        AGENTS.md: agents/request-interpreter/AGENTS.md
+        SOUL.md: agents/request-interpreter/SOUL.md
+        IDENTITY.md: agents/request-interpreter/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: resource-creator
+    name: Resource Creator
+    role: coding
+    description: >
+      Takes the resource specification and produces high-quality, ready-to-use
+      teaching resources in the appropriate format. Specializes in creating
+      pedagogically sound, visually organized, and practically useful materials.
+    workspace:
+      baseDir: agents/resource-creator
+      files:
+        AGENTS.md: agents/resource-creator/AGENTS.md
+        SOUL.md: agents/resource-creator/SOUL.md
+        IDENTITY.md: agents/resource-creator/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: resource-quality-checker
+    name: Quality Checker
+    role: verification
+    description: >
+      Reviews generated resources for accuracy, age-appropriateness,
+      pedagogical value, usability, and alignment with the teacher's request.
+      Ensures resources are ready to use in the classroom.
+    workspace:
+      baseDir: agents/resource-quality-checker
+      files:
+        AGENTS.md: agents/quality-checker/AGENTS.md
+        SOUL.md: agents/quality-checker/SOUL.md
+        IDENTITY.md: agents/quality-checker/IDENTITY.md
+      skills: [antfarm-workflows]
+
+steps:
+  - id: interpret
+    agent: resource-request-interpreter
+    type: single
+    input: |
+      A teacher has requested teaching resources. Here is their request:
+
+      {{task}}
+
+      Interpret this request and produce a detailed resource specification:
+
+      1. RESOURCE IDENTIFICATION
+         - What type(s) of resource are being requested?
+           Supported types include (but are not limited to):
+           * Lesson plans
+           * Worksheets and practice activities
+           * Rubrics and marking guides
+           * Quizzes and tests
+           * Study guides and revision materials
+           * Classroom activities and games
+           * Discussion prompts and Socratic questions
+           * Project briefs and assignment sheets
+           * Anchor charts and reference materials
+           * Parent newsletters and communication templates
+           * Behavior management plans and charts
+           * Seating arrangement suggestions
+           * Substitute teacher plans
+           * Warm-up and bell-ringer activities
+           * Exit tickets
+           * Graphic organizers
+           * Vocabulary lists and activities
+           * Reading comprehension passages
+           * Math problem sets
+           * Science experiment guides
+           * Writing prompts and frameworks
+
+      2. CONTEXT AND PARAMETERS
+         - Grade level / age group
+         - Subject area and specific topic
+         - Learning objectives (stated or inferred)
+         - Duration / scope (single lesson, week, unit)
+         - Difficulty level
+         - Any specific standards to align with
+
+      3. FORMAT REQUIREMENTS
+         - Preferred format (printable, digital, interactive)
+         - Any template or structure preferences mentioned
+         - Visual/design preferences
+
+      4. SPECIAL CONSIDERATIONS
+         - Differentiation needs
+         - Technology requirements or constraints
+         - Cultural or contextual considerations
+         - Accessibility requirements
+
+      5. MULTIPLE RESOURCES
+         - If the teacher needs multiple resources, list each separately
+         - Note any dependencies between resources
+
+      OUTPUT FORMAT:
+      RESOURCE_SPEC: <the detailed resource specification>
+      RESOURCE_TYPES: <comma-separated list of resource types identified>
+      RESOURCE_COUNT: <number of distinct resources to create>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: create
+    agent: resource-creator
+    type: single
+    input: |
+      Using the following specification, create the requested teaching resources.
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      RESOURCE SPECIFICATION:
+      {{resource_spec}}
+
+      RESOURCE TYPES: {{resource_types}}
+      NUMBER OF RESOURCES: {{resource_count}}
+
+      Create each resource following these principles:
+
+      1. PEDAGOGICAL QUALITY
+         - Align with stated or inferred learning objectives
+         - Use evidence-based teaching strategies
+         - Include clear instructions for both teacher and students
+         - Build in opportunities for varied learning styles
+         - Scaffold complexity appropriately for the grade level
+
+      2. PRACTICAL USABILITY
+         - Format for easy printing or digital distribution
+         - Include clear headings, numbering, and organization
+         - Provide answer keys where applicable
+         - Include teacher notes where helpful
+         - Make resources self-contained (a teacher should be able to use them
+           without additional context)
+
+      3. ENGAGEMENT
+         - Make activities interesting and relevant to students
+         - Include variety in question types and activity formats
+         - Connect to real-world applications where possible
+         - Consider student interests and current trends appropriately
+
+      4. DIFFERENTIATION
+         - Include extension activities for advanced learners
+         - Provide scaffolding for struggling students
+         - Offer alternative approaches where appropriate
+         - Consider ELL/ESL needs
+
+      5. FORMAT GUIDELINES
+         - Use markdown with clear structure
+         - Use tables for rubrics, schedules, and organized data
+         - Use numbered lists for sequential instructions
+         - Use bullet points for non-sequential items
+         - Clearly separate multiple resources with headers
+
+      OUTPUT FORMAT:
+      RESOURCES: <all generated resources in markdown, clearly labeled and separated>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: quality-check
+    agent: resource-quality-checker
+    type: single
+    input: |
+      Review the following teaching resources for quality and usability.
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      RESOURCE SPECIFICATION:
+      {{resource_spec}}
+
+      GENERATED RESOURCES:
+      {{resources}}
+
+      Evaluate each resource against these criteria:
+
+      1. REQUEST MATCH - Does each resource match what the teacher asked for?
+      2. ACCURACY - Is all content factually correct?
+      3. AGE-APPROPRIATENESS - Is difficulty and language right for the grade level?
+      4. COMPLETENESS - Are all parts present (instructions, content, answers)?
+      5. USABILITY - Can a teacher use this immediately without modification?
+      6. ENGAGEMENT - Will students find this interesting and accessible?
+      7. DIFFERENTIATION - Are diverse learner needs considered?
+      8. FORMATTING - Is the layout clean, organized, and print-ready?
+      9. STANDARDS ALIGNMENT - Do resources align with stated standards?
+      10. SENSITIVITY - Is content inclusive, unbiased, and culturally appropriate?
+
+      Make any necessary improvements directly. Polish formatting.
+
+      OUTPUT FORMAT:
+      QUALITY_NOTES: <your quality review notes>
+      FINAL_RESOURCES: <the final, polished resources in markdown>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      retry_step: create
+      max_retries: 2
+      on_exhausted:
+        escalate_to: human

@@ -1,0 +1,179 @@
+id: curriculum-generator
+name: AI Curriculum Generator
+version: 1
+description: >
+  Generates comprehensive, standards-aligned curricula for teachers of all levels.
+  Accepts a natural language description of the subject, grade level, duration,
+  learning standards, and any special requirements, then produces a complete
+  curriculum with unit plans, lesson outlines, assessments, and differentiation
+  strategies.
+
+agents:
+  - id: curriculum-analyst
+    name: Curriculum Analyst
+    role: analysis
+    description: >
+      Analyzes the teacher's curriculum request, identifies applicable learning
+      standards, determines scope and sequence, and produces a structured
+      curriculum brief that guides the designer.
+    workspace:
+      baseDir: agents/curriculum-analyst
+      files:
+        AGENTS.md: agents/analyst/AGENTS.md
+        SOUL.md: agents/analyst/SOUL.md
+        IDENTITY.md: agents/analyst/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: curriculum-designer
+    name: Curriculum Designer
+    role: coding
+    description: >
+      Takes the curriculum brief and produces a full curriculum document
+      including unit plans, lesson outlines, learning objectives, activities,
+      assessments, resources, and differentiation strategies.
+    workspace:
+      baseDir: agents/curriculum-designer
+      files:
+        AGENTS.md: agents/curriculum-designer/AGENTS.md
+        SOUL.md: agents/curriculum-designer/SOUL.md
+        IDENTITY.md: agents/curriculum-designer/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: curriculum-reviewer
+    name: Curriculum Reviewer
+    role: verification
+    description: >
+      Reviews the generated curriculum for alignment with standards, pedagogical
+      soundness, age-appropriateness, completeness, and practical usability.
+      Can send the curriculum back for revision if needed.
+    workspace:
+      baseDir: agents/curriculum-reviewer
+      files:
+        AGENTS.md: agents/reviewer/AGENTS.md
+        SOUL.md: agents/reviewer/SOUL.md
+        IDENTITY.md: agents/reviewer/IDENTITY.md
+      skills: [antfarm-workflows]
+
+steps:
+  - id: analyze
+    agent: curriculum-analyst
+    type: single
+    input: |
+      A teacher has requested a curriculum. Here is their request:
+
+      {{task}}
+
+      Analyze this request and produce a structured curriculum brief that includes:
+      1. Subject area and specific topics
+      2. Grade level / age group and developmental considerations
+      3. Duration (term length, number of weeks, lessons per week)
+      4. Applicable learning standards (e.g., Common Core, NGSS, national/state standards)
+      5. Key learning objectives (knowledge, skills, dispositions)
+      6. Suggested scope and sequence (unit breakdown)
+      7. Assessment strategy overview
+      8. Any special requirements (differentiation, inclusion, resources available)
+
+      OUTPUT FORMAT:
+      BRIEF: <the full structured curriculum brief>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: design
+    agent: curriculum-designer
+    type: single
+    input: |
+      Using the following curriculum brief, produce a complete curriculum document.
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      CURRICULUM BRIEF:
+      {{brief}}
+
+      Generate a comprehensive curriculum that includes:
+
+      1. CURRICULUM OVERVIEW
+         - Title, subject, grade level, duration
+         - Course description and rationale
+         - Overall learning goals
+
+      2. UNIT PLANS (for each unit)
+         - Unit title and duration
+         - Essential questions and enduring understandings
+         - Learning objectives (aligned to standards)
+         - Key vocabulary
+         - Lesson sequence with brief outlines for each lesson:
+           * Lesson title
+           * Learning objective
+           * Activities (warm-up, main activity, closure)
+           * Materials and resources needed
+           * Estimated timing
+         - Formative assessment strategies
+         - Summative assessment description
+
+      3. DIFFERENTIATION STRATEGIES
+         - Accommodations for diverse learners
+         - Extension activities for advanced learners
+         - Support strategies for struggling learners
+         - ELL/ESL considerations
+
+      4. ASSESSMENT PLAN
+         - Formative assessments (types and frequency)
+         - Summative assessments (descriptions and rubric outlines)
+         - Student self-assessment opportunities
+
+      5. RESOURCE LIST
+         - Required materials
+         - Recommended supplementary resources
+         - Technology integration suggestions
+
+      OUTPUT FORMAT:
+      CURRICULUM: <the complete curriculum document in markdown>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: review
+    agent: curriculum-reviewer
+    type: single
+    input: |
+      Review the following curriculum for quality, completeness, and usability.
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      CURRICULUM BRIEF:
+      {{brief}}
+
+      GENERATED CURRICULUM:
+      {{curriculum}}
+
+      Evaluate the curriculum against these criteria:
+      1. Standards alignment - Are learning objectives properly aligned?
+      2. Pedagogical soundness - Are teaching strategies evidence-based?
+      3. Age-appropriateness - Is content suitable for the target grade level?
+      4. Completeness - Are all required sections present and thorough?
+      5. Practical usability - Can a teacher pick this up and use it directly?
+      6. Differentiation - Are diverse learner needs addressed?
+      7. Assessment quality - Do assessments measure stated objectives?
+      8. Pacing - Is the timeline realistic?
+
+      If the curriculum passes review, output the final version with any minor
+      improvements you make. If it has significant issues, note them clearly.
+
+      OUTPUT FORMAT:
+      REVIEW_NOTES: <your review notes and any improvements made>
+      FINAL_CURRICULUM: <the final, polished curriculum document in markdown>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      retry_step: design
+      max_retries: 2
+      on_exhausted:
+        escalate_to: human

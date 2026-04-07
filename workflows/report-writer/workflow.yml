@@ -1,0 +1,199 @@
+id: report-writer
+name: AI Report Writer
+version: 1
+description: >
+  Helps teachers write high-quality student reports efficiently. Accepts student
+  information, performance data, and teacher notes, then generates professional,
+  personalized reports. Supports progress reports, end-of-term reports, IEP
+  reports, parent communication letters, and behavioral reports.
+
+agents:
+  - id: report-data-analyzer
+    name: Report Data Analyzer
+    role: analysis
+    description: >
+      Analyzes the teacher's input about student performance, identifies key
+      themes, strengths, areas for growth, and structures the data into a
+      report brief that guides the drafter.
+    workspace:
+      baseDir: agents/report-data-analyzer
+      files:
+        AGENTS.md: agents/data-analyzer/AGENTS.md
+        SOUL.md: agents/data-analyzer/SOUL.md
+        IDENTITY.md: agents/data-analyzer/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: report-drafter
+    name: Report Drafter
+    role: coding
+    description: >
+      Takes the structured report brief and produces polished, professional
+      student reports with appropriate tone, specific examples, and
+      actionable recommendations.
+    workspace:
+      baseDir: agents/report-drafter
+      files:
+        AGENTS.md: agents/report-drafter/AGENTS.md
+        SOUL.md: agents/report-drafter/SOUL.md
+        IDENTITY.md: agents/report-drafter/IDENTITY.md
+      skills: [antfarm-workflows]
+
+  - id: report-reviewer
+    name: Report Reviewer
+    role: verification
+    description: >
+      Reviews generated reports for tone, accuracy, sensitivity,
+      professionalism, and compliance with school reporting standards.
+      Ensures reports are constructive, specific, and parent-friendly.
+    workspace:
+      baseDir: agents/report-reviewer
+      files:
+        AGENTS.md: agents/reviewer/AGENTS.md
+        SOUL.md: agents/reviewer/SOUL.md
+        IDENTITY.md: agents/reviewer/IDENTITY.md
+      skills: [antfarm-workflows]
+
+steps:
+  - id: analyze
+    agent: report-data-analyzer
+    type: single
+    input: |
+      A teacher needs help writing student report(s). Here is their request:
+
+      {{task}}
+
+      Analyze the provided information and produce a structured report brief:
+
+      1. REPORT TYPE IDENTIFICATION
+         - Determine the type: progress report, end-of-term, IEP, parent letter,
+           behavioral report, or other
+         - Identify the audience (parents, administrators, support team)
+
+      2. STUDENT PROFILE SUMMARY
+         - Key identifying info (use only what's provided, never fabricate)
+         - Grade level and subject area(s)
+
+      3. PERFORMANCE ANALYSIS
+         - Academic strengths (with specific evidence/examples if provided)
+         - Areas for growth (framed constructively)
+         - Notable achievements or milestones
+         - Attendance/participation patterns (if mentioned)
+
+      4. THEMES AND PATTERNS
+         - Learning style observations
+         - Social-emotional development notes
+         - Behavioral observations (if relevant)
+
+      5. RECOMMENDATIONS FRAMEWORK
+         - Suggested goals for next period
+         - Support strategies for home and school
+         - Resources or interventions to consider
+
+      6. TONE AND STYLE GUIDANCE
+         - Appropriate formality level
+         - Sensitivity considerations
+         - Cultural awareness notes
+
+      OUTPUT FORMAT:
+      REPORT_BRIEF: <the structured report brief>
+      REPORT_TYPE: <identified report type>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: draft
+    agent: report-drafter
+    type: single
+    input: |
+      Using the following report brief, produce polished student report(s).
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      REPORT BRIEF:
+      {{report_brief}}
+
+      REPORT TYPE: {{report_type}}
+
+      Generate professional report(s) following these guidelines:
+
+      1. STRUCTURE
+         - Use the appropriate format for the identified report type
+         - Include all standard sections expected for this report type
+         - Use clear headings and organized paragraphs
+
+      2. TONE AND LANGUAGE
+         - Professional yet warm and approachable
+         - Strengths-based: lead with positives, frame challenges constructively
+         - Use specific examples and evidence (only from data provided)
+         - Avoid jargon; use parent-friendly language
+         - Use the student's name naturally throughout
+         - NEVER fabricate grades, scores, or incidents not in the original data
+
+      3. CONTENT REQUIREMENTS
+         - Academic performance summary per subject/area
+         - Social and emotional development observations
+         - Specific strengths with examples
+         - Areas for growth with constructive framing
+         - Goals and next steps
+         - Recommendations for home support (if appropriate)
+
+      4. SENSITIVITY GUIDELINES
+         - Frame all feedback constructively
+         - Use growth mindset language ("developing" not "failing")
+         - Be culturally sensitive and inclusive
+         - Avoid comparisons to other students
+         - Handle behavioral concerns diplomatically
+
+      If multiple students are mentioned, generate a separate report for each.
+
+      OUTPUT FORMAT:
+      REPORTS: <the complete report(s) in markdown, clearly separated if multiple>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      escalate_to: human
+
+  - id: review
+    agent: report-reviewer
+    type: single
+    input: |
+      Review the following student report(s) for quality and appropriateness.
+
+      TEACHER'S ORIGINAL REQUEST:
+      {{task}}
+
+      REPORT BRIEF:
+      {{report_brief}}
+
+      GENERATED REPORTS:
+      {{reports}}
+
+      Evaluate against these criteria:
+
+      1. ACCURACY - Does the report only contain information from the provided data?
+         No fabricated grades, incidents, or achievements.
+      2. TONE - Is the language professional, warm, and constructive?
+      3. SENSITIVITY - Are challenges framed growth-oriented? No harsh language?
+      4. SPECIFICITY - Are strengths and areas for growth backed by examples?
+      5. COMPLETENESS - Are all expected sections present?
+      6. ACTIONABILITY - Are recommendations practical and clear?
+      7. PARENT-FRIENDLINESS - Would a parent understand and appreciate this report?
+      8. BIAS CHECK - Is the language free from cultural, gender, or other biases?
+
+      Make any necessary improvements directly. Flag any concerns.
+
+      OUTPUT FORMAT:
+      REVIEW_NOTES: <your review notes and any changes made>
+      FINAL_REPORTS: <the final, polished report(s) in markdown>
+      STATUS: done
+    expects: "STATUS: done"
+    max_retries: 2
+    on_fail:
+      retry_step: draft
+      max_retries: 2
+      on_exhausted:
+        escalate_to: human
